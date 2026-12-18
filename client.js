@@ -43,6 +43,20 @@ window.__ModuleLoader__.load({
       return store.state;
     }
 
+    /** 解析 JSON 响应;非 JSON 文本(如鉴权失败返回的 "unauthorized")转为可读错误。 */
+    async function readJson(response) {
+      const text = await response.text();
+      let payload = null;
+      try { payload = JSON.parse(text); } catch {}
+      if (payload === null) {
+        if (response.status === 401 || response.status === 403) {
+          throw new Error(`未授权(HTTP ${response.status}),请刷新页面重新登录后再试`);
+        }
+        throw new Error(`服务返回了无法解析的响应(HTTP ${response.status})`);
+      }
+      return payload;
+    }
+
     /** 请求句柄:同一时刻只允许一个进行中的优化,新请求自动取消旧请求。 */
     let inflight = null; // { controller, sessionId, seq, timedOut }
     let runSeq = 0;
@@ -55,8 +69,7 @@ window.__ModuleLoader__.load({
         body: JSON.stringify({ text: original, mode }),
         signal,
       });
-      let payload = null;
-      try { payload = await response.json(); } catch {}
+      const payload = await readJson(response);
       if (!response.ok || payload?.optimized === undefined) {
         throw new Error(payload?.error ?? `服务请求失败(HTTP ${response.status})`);
       }
@@ -522,8 +535,8 @@ window.__ModuleLoader__.load({
             fetch(API + '/settings'),
             fetch(API + '/models'),
           ]);
-          const settings = await settingsRes.json();
-          const modelsPayload = await modelsRes.json().catch(() => null);
+          const settings = await readJson(settingsRes);
+          const modelsPayload = await readJson(modelsRes).catch(() => null);
           if (!settingsRes.ok || settings?.ok !== true) throw new Error(settings?.message ?? `HTTP ${settingsRes.status}`);
           setLoaded({ revision: settings.revision, value: settings.value });
           setDraft(settings.value);
@@ -554,7 +567,7 @@ window.__ModuleLoader__.load({
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ ops, expectedRevision: loaded.revision }),
           });
-          const payload = await response.json();
+          const payload = await readJson(response);
           if (response.status === 409 && payload?.code === 'conflict') {
             setLoaded({ revision: payload.revision, value: payload.value });
             setDraft(payload.value);
@@ -591,7 +604,7 @@ window.__ModuleLoader__.load({
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ ops, expectedRevision: loaded.revision }),
           });
-          const payload = await response.json();
+          const payload = await readJson(response);
           if (response.ok && payload?.ok === true) {
             setLoaded({ revision: payload.revision, value: payload.value });
             setDraft(payload.value);
@@ -750,7 +763,7 @@ window.__ModuleLoader__.load({
           try {
             const response = await fetch(API);
             if (!response.ok) return;
-            const payload = await response.json();
+            const payload = await readJson(response);
             if (payload?.template !== undefined && MODE_LABELS[payload.template] !== undefined) {
               defaultModeRef.current = payload.template;
             }

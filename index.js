@@ -138,11 +138,40 @@ export function apply(ctx) {
           const llm = sctx.get('llm');
           const settings = sctx.get('settings');
 
-          const guard = (req, res) => {
-            let rejection = 503;
+          // DSH 新版 connection.admit() 内部会读取 connection.authentication,
+          // 该服务必须在注入了它的子上下文里调用,否则会抛
+          // "cannot get property \"connection.authentication\" without inject"。
+          // 旧版 DSH 没有该服务,子 fiber 不会激活,authCtx 保持为 sctx。
+          let authCtx = sctx;
+          const injectAuth = typeof sctx.inject === 'function' ? sctx.inject.bind(sctx) : ctx.inject.bind(ctx);
+          injectAuth(['connection.authentication'], (actx) => {
+            authCtx = actx;
+            actx.effect(() => () => {
+              if (authCtx === actx) authCtx = sctx;
+            }, 'prompt-optimizer: bridge auth context');
+          });
+
+          // 准入判定跨 DSH 版本兼容:新版 connection 暴露 admit(request) → {peer}|{rejection},
+          // 旧版暴露 requestRejection(request) → 状态码。两者皆不可用则 fail-closed(503)。
+          const authRejection = (request) => {
             try {
-              rejection = conn.requestRejection(req) ?? 0;
+              const activeConn = authCtx.get('connection') ?? conn;
+              if (typeof activeConn.admit === 'function') {
+                const admission = activeConn.admit(request);
+                if (admission !== null && typeof admission === 'object') {
+                  if ('rejection' in admission) return admission.rejection;
+                  if ('peer' in admission) return 0;
+                }
+                return 503;
+              }
+              if (typeof activeConn.requestRejection === 'function') {
+                return activeConn.requestRejection(request) ?? 0;
+              }
             } catch {}
+            return 503;
+          };
+          const guard = (req, res) => {
+            const rejection = authRejection(req);
             if (rejection === 0) return true;
             res.writeHead(rejection, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
             res.end(req.method === 'HEAD' ? undefined : 'unauthorized');
