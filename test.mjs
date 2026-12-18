@@ -1,7 +1,7 @@
 /** @file 最小回归测试:node --test test.mjs。只覆盖纯函数与数据结构,不依赖 DSH 运行时。 */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanOutput, readSettings, Config, inject } from './index.js';
+import { cleanOutput, readSettings, incompleteCustomRoute, Config, inject } from './index.js';
 import { TEMPLATES, STRENGTHS, OUTPUT_RULES, DEFAULT_SETTINGS } from './templates.js';
 
 test('cleanOutput: 去除代码栅栏', () => {
@@ -66,6 +66,39 @@ test('readSettings: 用户设置覆盖默认值', () => {
 test('readSettings: describe 抛错时静默回退', () => {
   const r = readSettings({ describe: () => { throw new Error('boom'); } });
   assert.deepEqual(r.value, DEFAULT_SETTINGS);
+});
+
+test('readSettings: 关闭跟随默认但模型为空时归一为跟随默认', () => {
+  const fake = {
+    describe: () => [{
+      ns: 'prompt-optimizer',
+      revision: 9,
+      value: { template: 'basic', strength: 'balanced', followDefaultModel: false, provider: '', model: '' },
+    }],
+  };
+  const r = readSettings(fake);
+  assert.equal(r.revision, 9);
+  assert.equal(r.value.followDefaultModel, true);
+});
+
+test('readSettings: 完整的自定义模型配置保持不变', () => {
+  const fake = {
+    describe: () => [{
+      ns: 'prompt-optimizer',
+      revision: 10,
+      value: { followDefaultModel: false, provider: 'deepseek', model: 'deepseek-chat' },
+    }],
+  };
+  const r = readSettings(fake);
+  assert.equal(r.value.followDefaultModel, false);
+  assert.equal(r.value.provider, 'deepseek');
+  assert.equal(r.value.model, 'deepseek-chat');
+});
+
+test('incompleteCustomRoute: 只在关闭跟随时校验 provider/model', () => {
+  assert.equal(incompleteCustomRoute({ followDefaultModel: true, provider: '', model: '' }), null);
+  assert.match(incompleteCustomRoute({ followDefaultModel: false, provider: 'deepseek', model: '' }) ?? '', /未配置完整/);
+  assert.equal(incompleteCustomRoute({ followDefaultModel: false, provider: 'deepseek', model: 'deepseek-chat' }), null);
 });
 
 test('inject: Host 半声明命令与设置依赖', () => {

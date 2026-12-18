@@ -558,6 +558,12 @@ window.__ModuleLoader__.load({
       const setField = (key, value) => setDraft((prev) => ({ ...prev, [key]: value }));
 
       const save = async () => {
+        const provider = typeof draft.provider === 'string' ? draft.provider.trim() : '';
+        const model = typeof draft.model === 'string' ? draft.model.trim() : '';
+        if (draft.followDefaultModel === false && (provider === '' || model === '')) {
+          setStatus({ tone: 'error', text: '自定义模型未配置完整：请选择 Provider 和 Model，或勾选「跟随 DSH 当前默认模型」。' });
+          return;
+        }
         setSaving(true);
         setStatus({ tone: 'info', text: '正在保存…' });
         const ops = Object.keys(draft).map((key) => ({ op: 'set', path: [key], value: draft[key] }));
@@ -681,7 +687,20 @@ window.__ModuleLoader__.load({
             h('input', {
               type: 'checkbox',
               checked: draft.followDefaultModel !== false,
-              onChange: (event) => setField('followDefaultModel', event.target.checked),
+              onChange: (event) => {
+                const checked = event.target.checked;
+                setDraft((prev) => {
+                  const next = { ...prev, followDefaultModel: checked };
+                  const selection = models?.defaultSelection;
+                  const provider = typeof next.provider === 'string' ? next.provider.trim() : '';
+                  const model = typeof next.model === 'string' ? next.model.trim() : '';
+                  if (!checked && (provider === '' || model === '') && selection?.provider && selection?.model) {
+                    next.provider = selection.provider;
+                    next.model = selection.model;
+                  }
+                  return next;
+                });
+              },
             }),
             '跟随 DSH 当前默认模型' + (models?.defaultSelection ? `（${models.defaultSelection.provider ?? '未知'} / ${models.defaultSelection.model ?? '未知'}）` : '')),
           h('div', {
@@ -723,6 +742,9 @@ window.__ModuleLoader__.load({
               providerOptions.length === 0 ? h('div', { style: fieldHintStyle }, '未能获取模型目录（可能未配置任何 Provider），可手动填写或改回跟随默认模型。') : null,
             ]),
           ]),
+          draft.followDefaultModel === false && ((typeof draft.provider !== 'string' || draft.provider.trim() === '') || (typeof draft.model !== 'string' || draft.model.trim() === ''))
+            ? h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' } }, '自定义模型未配置完整，请选择 Provider 和 Model，或改回跟随默认模型。')
+            : null,
         ]),
 
         // Status + actions

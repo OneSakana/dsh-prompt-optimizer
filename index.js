@@ -61,12 +61,29 @@ export function readSettings(settings) {
   try {
     const descriptor = settings.describe({ redactSecrets: true }).find((entry) => String(entry.ns) === NS);
     if (descriptor !== undefined && descriptor.value !== null && typeof descriptor.value === 'object') {
-      return { revision: descriptor.revision, value: { ...DEFAULT_SETTINGS, ...descriptor.value } };
+      const merged = { ...DEFAULT_SETTINGS, ...descriptor.value };
+      // 旧版本允许保存「关闭跟随默认模型但 provider/model 为空」的无效组合；
+      // 归一为跟随默认模型，避免持久化脏状态让每次优化都报错。
+      if (incompleteCustomRoute(merged) !== null) {
+        return { revision: descriptor.revision, value: { ...merged, followDefaultModel: true } };
+      }
+      return { revision: descriptor.revision, value: merged };
     }
     return { revision: descriptor?.revision ?? 0, value: DEFAULT_SETTINGS };
   } catch {
     return { revision: 0, value: DEFAULT_SETTINGS };
   }
+}
+
+/** 校验模型路由组合；返回 null 表示有效，否则返回中文错误信息。 */
+export function incompleteCustomRoute(value) {
+  if (value?.followDefaultModel !== false) return null;
+  const provider = typeof value?.provider === 'string' ? value.provider.trim() : '';
+  const model = typeof value?.model === 'string' ? value.model.trim() : '';
+  if (provider === '' || model === '') {
+    return '自定义模型未配置完整，请选择 Provider 和 Model，或改回跟随默认模型';
+  }
+  return null;
 }
 
 /** Host plugin body: registers routes and the slash command for the plugin lifetime. */
@@ -123,6 +140,17 @@ export function apply(ctx) {
       name: 'prompt-optimizer:route',
       inject: ['webServer', 'connection', 'llm', 'settings'],
       apply(sctx) {
+        /** 读设置时顺手修复历史脏配置：旧版本可能落盘 followDefaultModel=false 但 provider/model 为空。 */
+        const healSettings = async (settings) => {
+          try {
+            const descriptor = settings?.describe?.({ redactSecrets: true })?.find((entry) => String(entry.ns) === NS);
+            if (descriptor !== undefined && descriptor.value !== null && typeof descriptor.value === 'object'
+              && incompleteCustomRoute({ ...DEFAULT_SETTINGS, ...descriptor.value }) !== null) {
+              await settings.mutate(NS, [{ op: 'set', path: ['followDefaultModel'], value: true }], descriptor.revision);
+            }
+          } catch {}
+        };
+
         sctx.effect(() => {
           // Prefer the webServer instance that actually owns the listening
           // socket — composition rebuilds can expose fresh service instances
@@ -210,6 +238,7 @@ export function apply(ctx) {
               // Settings read/write.
               if (sub === '/settings') {
                 if (req.method === 'GET') {
+                  await healSettings(settings);
                   const current = readSettings(settings);
                   return send(200, { ok: true, revision: current.revision, value: current.value });
                 }
@@ -218,6 +247,17 @@ export function apply(ctx) {
                   if (error !== undefined) return send(error.status, error.payload);
                   const ops = Array.isArray(body?.ops) ? body.ops : null;
                   if (ops === null) return send(400, { ok: false, code: 'bad-request', message: '缺少 ops 数组' });
+                  // 先按当前生效值推演一次保存结果，拒绝落盘无效的自定义模型组合。
+                  const candidate = { ...readSettings(settings).value };
+                  for (const op of ops) {
+                    if (!op || typeof op !== 'object' || op.op !== 'set' || !Array.isArray(op.path) || op.path.length !== 1) continue;
+                    const key = op.path[0];
+                    if (key === 'template' || key === 'strength' || key === 'instruction' || key === 'followDefaultModel' || key === 'provider' || key === 'model') {
+                      candidate[key] = op.value;
+                    }
+                  }
+                  const invalid = incompleteCustomRoute(candidate);
+                  if (invalid !== null) return send(400, { ok: false, code: 'rejected', message: invalid });
                   try {
                     await settings.mutate(NS, ops, typeof body.expectedRevision === 'number' ? body.expectedRevision : undefined);
                     const current = readSettings(settings);
